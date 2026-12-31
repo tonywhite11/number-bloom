@@ -584,15 +584,15 @@ function tap(sx,sy){au();let r=regionAt(sx,sy);
   lastTap={t:now,x:sx,y:sy};
   if(r>=0&&!P.painted[r]){sfx.miss();stage.classList.remove('shake');void stage.offsetWidth;stage.classList.add('shake');fx.push({k:'txt',bx:(sx-v.x)/v.s,by:(sy-v.y)/v.s,t:now,dur:900,txt:`That's ${P.rc[r]+1}`});combo=0;dirty=true}
 }
-function paint(r,bx,by){const now=performance.now();P.painted[r]=1;P.order.push(r);const c=P.rc[r];P.done[c]++;
+function paint(r,bx,by){const picture=P;const now=performance.now();P.painted[r]=1;P.order.push(r);const c=P.rc[r];P.done[c]++;
   fillRegion(P,r,true);clearTint(r);
   {const [X0,Y0,X1,Y1]=hiBox(P,r,2);drawEdges(P,X0,Y0,X1,Y1);P.octx.putImageData(P.od,0,0,X0,Y0,X1-X0+1,Y1-Y0+1)}
   combo=now-lastOk<1600?combo+1:0;lastOk=now;sfx.pop(combo);
   const col=P.vivid[c];fx.push({k:'ring',bx,by,t:now,dur:420,col});
   for(let i=0;i<9;i++){const a=Math.random()*6.283,sp=40+Math.random()*70;fx.push({k:'dot',bx,by,vx:Math.cos(a)*sp,vy:Math.sin(a)*sp,t:now,dur:500+Math.random()*250,col:i%3?col:[255,255,255]})}
   dirty=true;updBar();schedSave();
-  if(P.order.length>=P.n){setTimeout(finish,450);return}
-  if(P.done[c]>=P.tot[c]){sfx.colour();toast(`Colour ${c+1} finished!`);setTimeout(nextColour,250)}}
+  if(P.order.length>=P.n){setTimeout(()=>{if(P===picture&&P.order.length===P.n)finish()},450);return}
+  if(P.done[c]>=P.tot[c]){sfx.colour();toast(`Colour ${c+1} finished!`);setTimeout(()=>{if(P===picture&&sel===c&&P.done[c]>=P.tot[c])nextColour()},250)}}
 function hint(){au();const cand=[];for(let r=0;r<P.n;r++)if(!P.painted[r]&&P.rc[r]===sel)cand.push(r);if(!cand.length){nextColour();return}
   const cx=(cw/2-v.x)/v.s,cy=(ch/2-v.y)/v.s;let best=cand[0],bd=1e18;for(const r of cand){const d=(P.lx[r]-cx)**2+(P.ly[r]-cy)**2;if(d<bd){bd=d;best=r}}
   const s=clamp(Math.max(v.s,16/Math.max(P.dep[best],1)),fitS(),Math.max(fitS()*14,40));
@@ -679,8 +679,17 @@ async function buildStarter(sc){const {c,used}=sceneCanvas(sc,520);const pal=[..
   const out=await runEngine({rgba:img.data.buffer,w:520,h:520,k:pal.length,minArea:36,minDepth:2,passes:0,palette:pal},(p,m)=>busy(true,m+'…',p));
   return{id:'st-'+sc.key,kind:'starter',key:sc.key,name:sc.name,level:'starter',created:Date.now(),...strip(out)}}
 function strip(o){return{w:o.w,h:o.h,n:o.n,ids:o.ids,rc:o.rc,lx:o.lx,ly:o.ly,dep:o.dep,area:o.area,bb:o.bb,pal:o.pal}}
-async function openStarter(sc){let rec=await dbGet('pics','st-'+sc.key).catch(()=>null);
-  if(!rec){busy(true,'Getting it ready…',0);try{rec=await buildStarter(sc);await dbPut('pics',rec).catch(()=>{})}finally{busy(false)}}
+// Preserve the first balloon picture saved by older versions.
+let sharedBalloonKind;
+async function balloonIds(){
+ if(!sharedBalloonKind)sharedBalloonKind=dbGet('pics','st-balloons').then(r=>r?.kind||'starter').catch(()=>'starter');
+ return sharedBalloonKind
+}
+function pictureId(key,kind,legacy){
+ return key==='balloons'&&kind!==legacy?kind+'-balloons':'st-'+key
+}
+async function openStarter(sc){const id=pictureId(sc.key,'starter',await balloonIds());let rec=await dbGet('pics',id).catch(()=>null);
+  if(!rec){busy(true,'Getting it ready…',0);try{rec=await buildStarter(sc);rec.id=id;await dbPut('pics',rec).catch(()=>{})}finally{busy(false)}}
   await openPic(rec)}
 async function makePhotoRec(bitmap,levelKey,name){const L=LEVELS[levelKey],k=Math.min(1,L.side/Math.max(bitmap.width,bitmap.height));
   const w=Math.max(8,Math.round(bitmap.width*k)),h=Math.max(8,Math.round(bitmap.height*k));const c=document.createElement('canvas');c.width=w;c.height=h;const g=c.getContext('2d');g.imageSmoothingQuality='high';g.drawImage(bitmap,0,0,w,h);
@@ -723,8 +732,8 @@ const CATS=[{k:'all',t:'✨ All'},{k:'animals',t:'🦊 Animals'},{k:'fantasy',t:
 const CATNAME={animals:'Animals',fantasy:'Fantasy',nature:'Nature',places:'Places',quick:'Quick paint',mine:'My photo'};
 let artProbe=null,chip='all';
 function probeArt(){return artProbe||(artProbe=Promise.all(ART.map(a=>new Promise(res=>{if(!a.file){a.url=null;return res()}const im=new Image();im.onload=()=>{a.url=im.src;res()};im.onerror=()=>{a.url=null;res()};im.src=a.file}))))}
-async function openArt(a){let rec=await dbGet('pics','st-'+a.key).catch(()=>null);
-  if(!rec){busy(true,'Getting it ready…',0);try{const bm=await createImageBitmap(await (await fetch(a.url)).blob());rec=await makePhotoRec(bm,a.lvl||'medium',a.name);rec.id='st-'+a.key;rec.kind='art';rec.key=a.key;await dbPut('pics',rec).catch(()=>{})}catch(e){busy(false);toast("Couldn't open that picture");return}busy(false)}
+async function openArt(a){const id=pictureId(a.key,'art',await balloonIds());let rec=await dbGet('pics',id).catch(()=>null);
+  if(!rec){busy(true,'Getting it ready…',0);try{const bm=await createImageBitmap(await (await fetch(a.url)).blob());rec=await makePhotoRec(bm,a.lvl||'medium',a.name);rec.id=id;rec.kind='art';rec.key=a.key;await dbPut('pics',rec).catch(()=>{})}catch(e){busy(false);toast("Couldn't open that picture");return}busy(false)}
   await openPic(rec)}
 function tile(o){const el=document.createElement('div');el.className='tile';el.tabIndex=0;el.setAttribute('role','button');
   const fr=document.createElement('div');fr.className='frame';let th;
@@ -750,12 +759,12 @@ function section(title,sub,items,asShelf,more){const s=document.createElement('s
   const box=document.createElement('div');box.className=asShelf?'shelf':'grid';items.forEach(i=>box.appendChild(i));
   if(!items.length){box.className='empty';box.textContent='Nothing here yet.'}
   s.append(h,box);return s}
-async function renderHome(){await probeArt();
+async function renderHome(){await probeArt();const legacy=await balloonIds();
   const [pics,progs]=await Promise.all([dbAll('pics').catch(()=>[]),dbAll('prog').catch(()=>[])]);const pm=new Map(progs.map(p=>[p.id,p]));
   const pr=id=>pm.get(id),pct=id=>pr(id)?pr(id).pct:0,thumbOf=id=>pr(id)&&pr(id).pct>0?pr(id).thumb:null;
   const lib=[];
-  for(const a of ART)if(a.url){const id='st-'+a.key;lib.push({id,cat:a.cat,name:a.name,sub:CATNAME[a.cat]+(a.lvl==='easy'?' · Easy':''),img:thumbOf(id)||a.url,pct:pct(id),isNew:!pr(id),open:()=>openArt(a),menu:pr(id)?[{t:'Restart',fn:()=>restart(id)}]:null,upd:(pr(id)||{}).updated||0})}
-  for(const sc of SCENES){const id='st-'+sc.key,t=thumbOf(id);lib.push({id,cat:'quick',name:sc.name,sub:'Quick paint',img:t,canvas:t?null:sceneThumb(sc),pct:pct(id),open:()=>openStarter(sc),menu:pr(id)?[{t:'Restart',fn:()=>restart(id)}]:null,upd:(pr(id)||{}).updated||0})}
+  for(const a of ART)if(a.url){const id=pictureId(a.key,'art',legacy);lib.push({id,cat:a.cat,name:a.name,sub:CATNAME[a.cat]+(a.lvl==='easy'?' · Easy':''),img:thumbOf(id)||a.url,pct:pct(id),isNew:!pr(id),open:()=>openArt(a),menu:pr(id)?[{t:'Restart',fn:()=>restart(id)}]:null,upd:(pr(id)||{}).updated||0})}
+  for(const sc of SCENES){const id=pictureId(sc.key,'starter',legacy),t=thumbOf(id);lib.push({id,cat:'quick',name:sc.name,sub:'Quick paint',img:t,canvas:t?null:sceneThumb(sc),pct:pct(id),open:()=>openStarter(sc),menu:pr(id)?[{t:'Restart',fn:()=>restart(id)}]:null,upd:(pr(id)||{}).updated||0})}
   for(const rec of pics.filter(p=>p.kind==='photo')){const id=rec.id;lib.push({id,cat:'mine',name:rec.name,sub:'My photo · '+(LEVELS[rec.level]?LEVELS[rec.level].label:''),img:thumbOf(id),canvas:thumbOf(id)?null:outlineThumb(rec),pct:pct(id),open:()=>openPic(rec),
     menu:[{t:'Restart',fn:()=>restart(id)},{t:'Delete',del:1,confirm:1,fn:async()=>{await dbDel('pics',id).catch(()=>{});await dbDel('prog',id).catch(()=>{});renderHome()}}],upd:(pr(id)||{}).updated||rec.created}),lib[lib.length-1].isNew=false}
   // hero collage: three colourful pictures
